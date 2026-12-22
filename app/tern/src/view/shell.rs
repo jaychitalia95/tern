@@ -42,17 +42,28 @@ pub fn mount(app: &mut Tern) {
 	// The tab column paints into a retained fragment (see `tabbar::mount`).
 	ui.set_retention(sidebar, Retention::FRAGMENT);
 	let panel = ui!(retain ui, body => <main id="panel"/>);
+	// The columns a plugin mounts into (`sidebar.left`, `sidebar.right`);
+	// empty, they take no room (`layouts.css`).
+	let left = ui!(retain ui, body => <aside id="sidebar-left"/>);
+	ui.set_retention(left, Retention::FRAGMENT);
+	let right = ui!(retain ui, body => <aside id="sidebar-right"/>);
+	ui.set_retention(right, Retention::FRAGMENT);
 	// Rail's and studio's top bar is the tab column's head: while an
 	// auto-hidden column is in, this keeps the traffic lights' place and a
 	// window drag region (`tabs.css`).
 	ui!(retain ui, body => <div id="tn-band" aria-hidden="true"/>);
 	use tern_plugins::replica::slots::{Slot, register};
-	for (slot, node) in
-		[(Slot::Sidebar, sidebar), (Slot::Popover, body), (Slot::Modal, body), (Slot::Menu, body)]
-	{
+	for (slot, node) in [
+		(Slot::Sidebar, sidebar),
+		(Slot::SidebarLeft, left),
+		(Slot::SidebarRight, right),
+		(Slot::Popover, body),
+		(Slot::Modal, body),
+		(Slot::Menu, body),
+	] {
 		register(ui, body, slot, node);
 	}
-	app.regions = Regions { sidebar, panel };
+	app.regions = Regions { sidebar, panel, right, left };
 	super::keys::install(app);
 	super::sidebar::mount(app);
 	super::stage::mount(app);

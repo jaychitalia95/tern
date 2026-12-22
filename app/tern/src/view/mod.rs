@@ -368,6 +368,10 @@ pub struct Regions {
 	pub sidebar: NodeId,
 	/// `#panel`.
 	pub panel:   NodeId,
+	/// `#sidebar-right`, the right column.
+	pub right:   NodeId,
+	/// `#sidebar-left`, the left column.
+	pub left:    NodeId,
 }
 
 /// The app: its document, the session and every mounted view.

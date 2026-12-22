@@ -65,18 +65,84 @@
 @scope (html) {
 #tabbar,
 #widgetbar,
-#sidebar {
+#sidebar,
+#sidebar-left,
+#sidebar-right {
 	display: none;
 	zoom: var(--tn-zoom, 1);
 }
 html.lay-float {
 	--tn-bar: max(28px, calc(44px * var(--tn-zoom, 1)));
+	--tn-right-top: var(--tn-bar);
 }
 html.lay-tiles {
 	--tn-bar: max(28px, calc(40px * var(--tn-zoom, 1)));
+	--tn-right-top: var(--tn-bar);
 }
 html.lay-studio {
 	--tn-bar: max(28px, calc(38px * var(--tn-zoom, 1)));
+	--tn-right-top: var(--tn-bar);
+}
+/* The right column shows only while a plugin mounts in it, and never in the
+   phone shell or an embed; the panel gives it its width */
+html:where(:not(.tn-phone, .tn-embed)):has(#sidebar-right > *) {
+	--tn-right-w: 300px;
+	#sidebar-right {
+		display: flex;
+		flex-direction: column;
+		position: fixed;
+		z-index: 30;
+		top: var(--tn-right-top, 0);
+		right: 0;
+		bottom: 0;
+		width: var(--tn-right-w);
+	}
+	#panel {
+		right: calc(var(--tn-right-w) * var(--tn-zoom, 1));
+	}
+	#widgetbar {
+		right: var(--tn-right-w);
+	}
+}
+/* The left column shows as the right one does, and only where no tabs run
+   down that edge: full height, the traffic lights in its head, the tab bar
+   and the widget bar starting at its edge. Both widths are variables a plugin
+   sheet (`tern.css`) may set over these rules, so a plugin's own grip resizes
+   and hides a column; `:where` keeps the guards out of the weight it must beat */
+html.tabs-h:where(:not(.lay-rail, .tn-phone, .tn-embed)):has(#sidebar-left > *) {
+	--tn-left-w: 288px;
+	#sidebar-left {
+		display: flex;
+		flex-direction: column;
+		position: fixed;
+		z-index: 30;
+		top: 0;
+		left: 0;
+		bottom: 0;
+		width: var(--tn-left-w);
+	}
+	#panel {
+		left: calc(var(--tn-left-w) * var(--tn-zoom, 1));
+	}
+	/* a column slimmer than the traffic lights leaves the tabs to clear them */
+	#tabbar {
+		left: var(--tn-left-w);
+		padding-left: max(
+			12px,
+			calc(var(--tl-inset, 0px) / var(--tn-zoom, 1) - var(--tn-left-w) + 8px)
+		);
+	}
+	#widgetbar {
+		left: var(--tn-left-w);
+	}
+}
+:is(#sidebar-left, #sidebar-right) > .plugin-mount,
+:is(#sidebar-left, #sidebar-right) > .plugin-mount > .plugin-ui {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	min-width: 0;
+	min-height: 0;
 }
 #tabbar {
 	position: fixed;

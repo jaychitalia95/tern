@@ -3241,7 +3241,7 @@ declare tern: {
 
 --- `tern.ui`'s window mounts: the plugin's `ui` bundle in a window slot or one of its own lens blocks, with no pane.
 export type UiMounts = {
-	--- Window only: mounts (or replaces) mount `id` (letters, digits, `_`, `-`). `slot` is `"sidebar.panel"`,
+	--- Window only: mounts (or replaces) mount `id` (letters, digits, `_`, `-`). `slot` is `"sidebar.panel"`, `"sidebar.left"`, `"sidebar.right"`,
 	--- `"statusbar.widget"`, `"statusbar.popover"`, `"overlay.modal"`, `"context.menu"` or `"inline.lens"`; a lens mount
 	--- names `pane` and the plugin's `lens` id and takes that pane's newest block of it. Switching tabs never
 	--- hides a window mount. `event` hears what the bundle sends (`ui.send` or a bound event without its own
@@ -3259,7 +3259,7 @@ export type UiMounts = {
 export type UiMount = {
 	--- The `[ui.<name>]` entry to mount (`"main"` when absent).
 	ui: string?,
-	slot: "sidebar.panel" | "statusbar.widget" | "statusbar.popover" | "overlay.modal" | "context.menu" | "inline.lens",
+	slot: "sidebar.panel" | "sidebar.left" | "sidebar.right" | "statusbar.widget" | "statusbar.popover" | "overlay.modal" | "context.menu" | "inline.lens",
 	model: any?,
 	pane: number?,
 	lens: string?,
