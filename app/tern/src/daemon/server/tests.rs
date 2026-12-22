@@ -191,6 +191,146 @@ fn viewer_settings_keep_only_a_windows_allowed_keys_until_it_leaves() {
 	assert!(daemon.hubs.viewers.read().is_empty(), "forgotten with the window");
 }
 
+/// A host feed reaches a desktop window as it attaches and with each new
+/// text. A window that shows every window's sessions (a phone, the web
+/// client) hears the widgets without it, and nothing when only a feed
+/// changed; a widget that changed back as it attached still reaches it.
+#[cfg(hosts)]
+#[test]
+fn host_feeds_reach_a_desktop_window_and_never_one_that_shows_every_session() {
+	use tern_plugins::{
+		clock::Clock,
+		host::Runtime,
+		manifest::{Paths, Switches},
+		widget::HostWidget,
+	};
+
+	const HOST: &str = r#"local tern = require("tern")
+local text = "0"
+tern.chrome.widget("held", { name = "Held", render = function() return { text = text } end })
+tern.chrome.feed("left", '{"seq":0}')
+tern.on("message", function(ev)
+	if ev.data.feed then
+		tern.chrome.feed("left", ev.data.feed)
+	else
+		text = ev.data.text
+		tern.chrome.refresh()
+	end
+	return true
+end)
+"#;
+	let tmp = tempfile::tempdir().unwrap();
+	let plugin = tmp.path().join("plugins/cols");
+	std::fs::create_dir_all(&plugin).unwrap();
+	std::fs::write(
+		plugin.join("plugin.toml"),
+		"schema = 1\nid = \"cols\"\nname = \"cols\"\nversion = \"1\"\nhost = \"host.luau\"\n",
+	)
+	.unwrap();
+	std::fs::write(plugin.join("host.luau"), HOST).unwrap();
+
+	let (_, notes) = channel().unwrap();
+	let mut daemon = Daemon::new(Path::new("daemon.sock"), Store::new(None), notes);
+	daemon.hubs.plugins = Some(Runtime::load(
+		Paths { plugins: tmp.path().join("plugins"), data: tmp.path().join("data") },
+		Switches::default(),
+		stencil_thread::Wake::Noop,
+		Clock::default(),
+	));
+	let until = |daemon: &mut Daemon, what: &str, done: &mut dyn FnMut(&Daemon) -> bool| {
+		let deadline = Instant::now() + Duration::from_secs(10);
+		loop {
+			daemon.note(Note::Plugins);
+			if done(daemon) {
+				return;
+			}
+			assert!(Instant::now() < deadline, "never saw {what}");
+			thread::sleep(Duration::from_millis(5));
+		}
+	};
+	let widgets = |rx: &Frames| -> Vec<Vec<HostWidget>> {
+		heard(rx)
+			.into_iter()
+			.filter_map(|reply| match reply {
+				Reply::Widgets { widgets } => Some(serde_json::from_str(&widgets).expect("widgets")),
+				_ => None,
+			})
+			.collect()
+	};
+	let feed = |list: &[HostWidget]| list.iter().find_map(|w| w.feed.clone());
+	let held = |list: &[HostWidget]| {
+		list
+			.iter()
+			.find(|w| w.id == "held")
+			.and_then(|w| w.view.as_ref().map(|v| v.text.clone()))
+	};
+	until(&mut daemon, "the widget and the feed", &mut |d| d.host_widgets().len() == 2);
+
+	let attach = |daemon: &mut Daemon, id: u64, every| {
+		let frames = join(daemon, id);
+		daemon.request(id, Request::Hello {
+			version: wire::VERSION,
+			identity: None,
+			kind: ClientKind::Window,
+			window: id.to_string(),
+			fresh: false,
+			every,
+		});
+		frames
+	};
+	let desktop = attach(&mut daemon, 1, false);
+	let phone = attach(&mut daemon, 2, true);
+	let (first, bare) = (widgets(&desktop), widgets(&phone));
+	assert_eq!(feed(first.last().expect("a welcome")).as_deref(), Some(r#"{"seq":0}"#));
+	assert_eq!(bare.last().expect("a welcome").len(), 1, "the widget alone: {bare:?}");
+	assert_eq!(held(&bare[0]).as_deref(), Some("0"));
+
+	// A widget's change reaches both, the phone's still without the feed.
+	let send = |daemon: &Daemon, data: &str| {
+		let plugins = daemon.hubs.plugins.as_ref().expect("loaded");
+		assert!(plugins.message("cols", 1, data.to_owned(), None), "taken");
+	};
+	send(&daemon, r#"{"text":"1"}"#);
+	until(&mut daemon, "the widget's change", &mut |_| {
+		widgets(&desktop)
+			.iter()
+			.any(|l| held(l).as_deref() == Some("1"))
+	});
+	let bare = widgets(&phone);
+	assert_eq!(held(bare.last().expect("the change")).as_deref(), Some("1"));
+	assert!(bare.iter().all(|l| feed(l).is_none()), "{bare:?}");
+
+	// Both hear a change in one pass, so once the desktop has the feed's new
+	// text, the phone would have too.
+	send(&daemon, r#"{"feed":"{\"seq\":1}"}"#);
+	until(&mut daemon, "the feed's new text", &mut |_| {
+		widgets(&desktop)
+			.iter()
+			.any(|l| feed(l).as_deref() == Some(r#"{"seq":1}"#))
+	});
+	assert!(widgets(&phone).is_empty(), "nothing for a feed alone");
+
+	// Changed, attached to, and changed back before the daemon told anyone.
+	let renders = |daemon: &Daemon, text: &str| {
+		let deadline = Instant::now() + Duration::from_secs(10);
+		while held(&daemon.host_widgets()).as_deref() != Some(text) {
+			assert!(Instant::now() < deadline, "never rendered {text}");
+			thread::sleep(Duration::from_millis(5));
+		}
+	};
+	send(&daemon, r#"{"text":"2"}"#);
+	renders(&daemon, "2");
+	let late = attach(&mut daemon, 3, true);
+	assert_eq!(held(widgets(&late).last().expect("a welcome")).as_deref(), Some("2"));
+	send(&daemon, r#"{"text":"1"}"#);
+	renders(&daemon, "1");
+	until(&mut daemon, "the widget changed back", &mut |_| {
+		widgets(&late)
+			.iter()
+			.any(|l| held(l).as_deref() == Some("1"))
+	});
+}
+
 #[test]
 fn live_credit_travels_with_output_only_to_windows_that_parse_it() {
 	let (_, notes) = channel().unwrap();

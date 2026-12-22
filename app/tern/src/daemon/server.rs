@@ -603,6 +603,9 @@ struct Hubs {
 	/// The host halves of this machine's plugins (`None`: none load here).
 	#[cfg(hosts)]
 	plugins:       Option<tern_plugins::host::Runtime>,
+	/// The widgets last told, without their feeds.
+	#[cfg(hosts)]
+	bare_widgets:  Option<Reply>,
 	/// The last locale accepted from a window, also used if plugins load later.
 	#[cfg(hosts)]
 	plugin_locale: Option<stencil_i18n::Locale>,
@@ -1143,6 +1146,8 @@ impl Daemon {
 				relay: Relay::default(),
 				#[cfg(hosts)]
 				plugins: None,
+				#[cfg(hosts)]
+				bare_widgets: None,
 				#[cfg(hosts)]
 				plugin_locale: None,
 				#[cfg(hosts)]
@@ -3328,8 +3333,8 @@ impl Daemon {
 			.catalog_json()
 			.map(|c| self::plugins::catalog_for(c, version));
 		// What the plugins' host halves show in the widget bar, for a window.
-		let widgets =
-			(kind.is_window() && !self.host_widgets().is_empty()).then(|| self.widgets_reply());
+		let widgets = (kind.is_window() && !self.host_widgets().is_empty())
+			.then(|| self.widgets_reply(key.every));
 		// Mirrors of tmux panes and tmux views go only to windows that know
 		// them (and no script).
 		let tmux = watch::takes_tmux(version);
@@ -3360,6 +3365,12 @@ impl Daemon {
 		client.key.window = key.window;
 		client.key.every = key.every;
 		client.key.known = key.known;
+		// Its widgets may be newer than those last told: the next telling
+		// skips no such window.
+		#[cfg(hosts)]
+		if client.key.every {
+			self.hubs.bare_widgets = None;
+		}
 		// Shown again, its sessions are no launch's to take.
 		if client.conn.kind.is_window() && !client.key.every {
 			self.windows.dropped.remove(&client.key.window);
