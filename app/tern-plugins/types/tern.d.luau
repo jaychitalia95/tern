@@ -3305,7 +3305,7 @@ declare tern: {
 
 	--- Pure formatters for window chrome. In the window half they are cached per input (cleared on reload, a
 	--- registration or `refresh`), and the chrome redraws on session changes and pane output; `refresh` redraws it
-	--- for anything else. The host half has `widget` and `refresh` alone: its widgets render on the host.
+	--- for anything else. The host half has `widget`, `refresh` and `feed` alone: its widgets render on the host.
 	chrome: {
 		--- Window only: a tab's title; nil keeps the default.
 		tab_title: (fn: (tab: TabInfo) -> string?) -> (),
@@ -3333,6 +3333,11 @@ declare tern: {
 		--- attached window those that changed. Call it from a timer, event, process or fetch callback or command,
 		--- not from a formatter or `render` (that raises an error).
 		refresh: () -> (),
+		--- Host only: sets this plugin's feed `id` to `json`, JSON text of at most 1 MiB; nil stops offering it. It
+		--- crosses with the host widgets to every attached desktop window, never to a phone or the web client. A
+		--- window mount naming it (`tern.ui.mount`'s `feed`) takes it as its model, and keeps the last one while none
+		--- is offered; the bar never offers it. Raises on a bad id, text that isn't JSON or is too long.
+		feed: (id: string, json: string?) -> (),
 	},
 
 	--- Window only: the Files pane.
@@ -3388,6 +3393,11 @@ export type UiMount = {
 	ui: string?,
 	slot: "sidebar.panel" | "sidebar.left" | "sidebar.right" | "statusbar.widget" | "statusbar.popover" | "overlay.modal" | "overlay.panel" | "context.menu" | "inline.lens",
 	model: any?,
+	--- A host feed (`tern.chrome.feed`) to take the model from whenever its text changes; `model` shows until it
+	--- arrives. The bundle's events still reach `event`; writes go to the host half by `cx.hosts:send`.
+	feed: string?,
+	--- The feed's host, by name or address (`cx.hosts:list()`); nil: the first host offering it.
+	host: string?,
 	pane: number?,
 	lens: string?,
 	event: ((ev: { key: string, ev: string, value: string, [string]: any }, cx: WindowCx) -> ())?,

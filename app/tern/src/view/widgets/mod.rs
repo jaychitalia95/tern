@@ -431,13 +431,14 @@ fn draw_all(app: &mut Tern, editing: bool) {
 			.any(|w| matches!(w.kind(), Some(Kind::Plugin { .. })));
 	let status = app.plugins.formatters().status && crate::widgets::holds(list, Builtin::Status);
 	// Host halves publish live widget lists independently of their plugin
-	// catalogs. Only a window-only list has a registration revision.
+	// catalogs. Only a window-only list has a registration revision; host
+	// feeds are no widgets.
 	let version = (plugged
 		&& app
 			.session
 			.hosts()
 			.iter()
-			.all(|h| h.plugins.widgets.is_empty()))
+			.all(|h| h.plugins.widgets.iter().all(|w| w.feed.is_some())))
 	.then(|| app.plugins.version());
 	let decls = if plugged {
 		app.widgets

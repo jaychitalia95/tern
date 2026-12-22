@@ -498,7 +498,7 @@ impl Session {
 	}
 
 	/// Makes `widgets` the ones host `host`'s plugins' host halves offer.
-	pub(super) fn set_host_widgets(&mut self, host: HostId, widgets: Vec<HostWidget>) {
+	pub(crate) fn set_host_widgets(&mut self, host: HostId, widgets: Vec<HostWidget>) {
 		if let Some(h) = self.host_mut(host) {
 			h.plugins.widgets = widgets;
 		}
