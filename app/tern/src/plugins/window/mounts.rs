@@ -3,7 +3,9 @@
 //! `overlay.modal`, `overlay.panel`, `context.menu`) or in one of its own
 //! command lens blocks (`inline.lens`), with no pane behind it. The entry hands
 //! the model and hears the bundle's events; the DOM side is
-//! [`crate::view::replica::mount`].
+//! [`crate::view::replica::mount`]. A mount naming a host `feed` takes its
+//! model from that feed's JSON text instead (`tern.chrome.feed`, crossing
+//! with the host's widgets); its events still reach the entry.
 //!
 //! A mount lives until the entry unmounts it, it is dismissed, its host leaves
 //! the window (its lens block closed) or the plugin reloads: the first three
@@ -21,10 +23,22 @@ use tern_plugins::{
 };
 
 use super::{CALL, Handlers, invoke, valid_name, with};
-use crate::view::{
-	Tern,
-	replica::mount::{Gone, Mount, Target},
+use crate::{
+	session::Session,
+	view::{
+		Tern,
+		replica::mount::{Gone, Mount, Target},
+	},
 };
+
+/// The host feed a mount takes its model from (`tern.ui.mount`'s `feed`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Feed {
+	/// The feed's id within the plugin.
+	id:   String,
+	/// The host's name or address; `None`: the first host offering it.
+	host: Option<String>,
+}
 
 /// One `tern.ui.mount` the entry wants shown.
 struct Request {
@@ -37,6 +51,7 @@ struct Request {
 	revision: u64,
 	event:    Option<Function>,
 	closed:   Option<Function>,
+	feed:     Option<Feed>,
 }
 
 /// What a window entry asked to have mounted.
@@ -71,6 +86,9 @@ struct Open {
 	target:   Target,
 	revision: u64,
 	mount:    Mount,
+	feed:     Option<Feed>,
+	/// The feed text its model came from last.
+	fed:      Option<String>,
 }
 
 /// A `closed` handler owed a call.
@@ -167,6 +185,14 @@ pub(super) fn install(
 				Target::Window(slot)
 			};
 			let model = json::to_json_at(&spec.get::<Value>("model")?, "model")?;
+			let feed = match (spec.get::<Option<String>>("feed")?, spec.get::<Option<String>>("host")?)
+			{
+				(Some(id), host) => Some(Feed { id, host }),
+				(None, None) => None,
+				(None, Some(_)) => {
+					return Err(mlua::Error::runtime("tern.ui.mount: `host` names a feed's host"));
+				},
+			};
 			let mut h = h.borrow_mut();
 			let requests = &mut h.mounts;
 			requests.next += 1;
@@ -178,6 +204,7 @@ pub(super) fn install(
 				revision: requests.next,
 				event: spec.get("event")?,
 				closed: spec.get("closed")?,
+				feed,
 			};
 			match requests.list.iter_mut().find(|r| r.id == request.id) {
 				Some(old) => *old = request,
@@ -251,20 +278,27 @@ pub(super) fn sync(app: &mut Tern) {
 				// A new incarnation of its connection or a changed approval
 				// retires it; it opens again under a fresh lease.
 				let current = !o.mount.stale(&app.session, bundle);
-				Some((r.target == o.target && r.ui == o.ui && current, r.revision, model))
+				let same = r.target == o.target && r.ui == o.ui && r.feed == o.feed;
+				Some((same && current, r.revision, model))
 			});
 		match want {
 			Some((true, revision, model)) => {
-				if let Some(model) = model {
+				// The entry's model shows only until a feed arrives.
+				if let Some(model) = model.filter(|_| o.fed.is_none()) {
 					o.mount.update(&mut app.ui, &app.session, model);
-					o.revision = revision;
+				}
+				o.revision = revision;
+				if let Some(feed) = &o.feed
+					&& let Some(model) = feed_model(&app.session, &o.plugin, feed, &mut o.fed)
+				{
+					o.mount.update(&mut app.ui, &app.session, model);
 				}
 				kept.push(o);
 			},
 			_ => o.mount.retire(app),
 		}
 	}
-	let mut fresh: Vec<(String, Rc<UiBundle>, String, Target, u64, Json)> = Vec::new();
+	let mut fresh: Vec<(String, Rc<UiBundle>, String, Target, u64, Json, Option<Feed>)> = Vec::new();
 	for p in &app.plugins.registry.plugins {
 		let plugin = p.vm.id();
 		for r in &p.handlers.borrow().mounts.list {
@@ -279,6 +313,7 @@ pub(super) fn sync(app: &mut Tern) {
 					r.target.clone(),
 					r.revision,
 					r.model.clone(),
+					r.feed.clone(),
 				));
 			}
 		}
@@ -289,7 +324,12 @@ pub(super) fn sync(app: &mut Tern) {
 	}
 	let inbox = Rc::clone(&app.plugins.mounts.inbox);
 	let wake = stencil_thread::Wake::Later(app.plugins.host.wake.clone());
-	for (plugin, bundle, id, target, revision, model) in fresh {
+	for (plugin, bundle, id, target, revision, model, feed) in fresh {
+		let mut fed = None;
+		let model = feed
+			.as_ref()
+			.and_then(|feed| feed_model(&app.session, &plugin, feed, &mut fed))
+			.unwrap_or(model);
 		let sink = {
 			let (inbox, wake, plugin, id) =
 				(Rc::clone(&inbox), wake.clone(), plugin.clone(), id.clone());
@@ -320,6 +360,8 @@ pub(super) fn sync(app: &mut Tern) {
 				target,
 				revision,
 				mount,
+				feed,
+				fed,
 			}),
 			Err(error) => {
 				tracing::warn!(plugin, mount = id, %error, "plugin window mount failed");
@@ -346,6 +388,43 @@ pub(super) fn refresh(app: &mut Tern) {
 			o.mount.refresh(&mut app.ui, &app.session);
 		}
 	}
+}
+
+/// Feed `feed`'s model from the host offering plugin `plugin`'s feed (the
+/// named one, else the first) when its text differs from `fed` (the text the
+/// mount shows), which becomes it. `None` when unchanged or no host offers it,
+/// as while a host attaches again: the mount keeps the model it has.
+fn feed_model(
+	session: &Session,
+	plugin: &str,
+	feed: &Feed,
+	fed: &mut Option<String>,
+) -> Option<Json> {
+	let text = session
+		.hosts()
+		.iter()
+		.filter(|h| {
+			feed
+				.host
+				.as_deref()
+				.is_none_or(|name| h.name.eq_ignore_ascii_case(name) || h.address() == name)
+		})
+		.find_map(|h| {
+			h.plugins
+				.widgets
+				.iter()
+				.filter(|w| w.plugin == plugin && w.id == feed.id)
+				.find_map(|w| w.feed.as_deref())
+		})?;
+	if fed.as_deref() == Some(text) {
+		return None;
+	}
+	*fed = Some(text.to_owned());
+	serde_json::from_str(text)
+		.inspect_err(|error| {
+			tracing::warn!(plugin, feed = feed.id, %error, "plugin feed is not JSON");
+		})
+		.ok()
 }
 
 /// Takes request `id` out of plugin `plugin`'s.
@@ -1145,6 +1224,63 @@ mod tests {
 		window.mounts.retire_plugin(&mut app, "side");
 		app.plugins = window;
 		assert!(app.ui.query_all(".tv-mini").expect("parses").is_empty());
+	}
+
+	/// A feed mount shows the entry's model until its host's feed arrives,
+	/// then each new text of it in place, and keeps the last while the host
+	/// offers none; its events reach the entry's `event` as any mount's, and
+	/// the bar never offers the feed.
+	#[test]
+	fn a_feed_mount_takes_its_model_from_the_hosts_feed() {
+		let (mut app, _dir) = window(
+			r#"local tern = require("tern")
+			tern.ui.mount("panel", {
+				slot = "sidebar.left",
+				feed = "left",
+				model = { label = "Waiting" },
+				event = function(ev)
+					tern.ui.mount("seen", { slot = "statusbar.widget", model = { label = ev.key .. ":" .. ev.ev } })
+				end,
+			})"#,
+		);
+		assert_eq!(label(&app), "Waiting");
+		let feed = |text: &str| {
+			vec![tern_plugins::widget::HostWidget {
+				plugin: "side".into(),
+				id: "left".into(),
+				name: "left".into(),
+				styles: vec!["text".into()],
+				feed: Some(text.into()),
+				..Default::default()
+			}]
+		};
+		let local = crate::session::hosts::LOCAL;
+		app.session
+			.set_host_widgets(local, feed(r#"{"seq":1,"label":"One"}"#));
+		settle(&mut app);
+		let node = panel(&app).expect("mounted");
+		assert_eq!(label(&app), "One");
+		app.session
+			.set_host_widgets(local, feed(r#"{"seq":2,"label":"Two"}"#));
+		settle(&mut app);
+		assert_eq!(panel(&app), Some(node), "a new text keeps the node");
+		assert_eq!(label(&app), "Two");
+		assert!(crate::plugins::widgets(&app).is_empty(), "the bar never offers a feed");
+		let button = app.ui.query_all_in(node, "button").expect("parses")[0];
+		app.ui.click(button);
+		poll(&mut app);
+		assert_eq!(label_of(&app, "seen"), "go:click", "the entry's event handler heard it");
+
+		// A widget of the same id, listed first, does not stand in for it.
+		let mut both = feed(r#"{"seq":3,"label":"Three"}"#);
+		both.insert(0, tern_plugins::widget::HostWidget { feed: None, ..both[0].clone() });
+		app.session.set_host_widgets(local, both);
+		settle(&mut app);
+		assert_eq!(label(&app), "Three");
+		// A host that attaches again offers none until its widgets arrive.
+		app.session.set_host_widgets(local, Vec::new());
+		settle(&mut app);
+		assert_eq!(label(&app), "Three");
 	}
 
 	#[test]

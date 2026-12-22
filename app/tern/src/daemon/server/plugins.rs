@@ -949,7 +949,7 @@ impl Daemon {
 				self.flush_plugin_output(pane);
 			}
 			if widgets {
-				self.tell_windows(&self.widgets_reply());
+				self.tell_widgets();
 			}
 		}
 	}
@@ -972,13 +972,44 @@ impl Daemon {
 		Vec::new()
 	}
 
-	/// The host halves' widgets as windows hear them ([`Reply::Widgets`]).
-	pub(super) fn widgets_reply(&self) -> Reply {
-		let widgets = serde_json::to_string(&self.host_widgets()).unwrap_or_else(|error| {
+	/// The host halves' widgets as windows hear them ([`Reply::Widgets`]);
+	/// without their feeds for a window that shows `every` window's sessions
+	/// (a phone, the web client), which shows no column.
+	pub(super) fn widgets_reply(&self, every: bool) -> Reply {
+		let mut widgets = self.host_widgets();
+		if every {
+			widgets.retain(|w| w.feed.is_none());
+		}
+		let widgets = serde_json::to_string(&widgets).unwrap_or_else(|error| {
 			tracing::warn!(error = %error, "cannot encode plugin widgets");
 			String::from("[]")
 		});
 		Reply::Widgets { widgets }
+	}
+
+	/// Sends every welcomed window the widgets as it hears them; one that
+	/// hears no feeds only when something else changed.
+	#[cfg(hosts)]
+	fn tell_widgets(&mut self) {
+		let bare = self.widgets_reply(true);
+		let news = self.hubs.bare_widgets.as_ref() != Some(&bare);
+		for every in [false, true] {
+			if every && !news {
+				continue;
+			}
+			let mut frame = None;
+			for client in self.clients.values() {
+				if client.conn.ready
+					&& client.conn.kind.is_window()
+					&& client.key.every == every
+					&& let Some(frame) =
+						frame.get_or_insert_with(|| super::framed(&self.widgets_reply(every)))
+				{
+					let _ = client.conn.tx.send(frame.clone());
+				}
+			}
+		}
+		self.hubs.bare_widgets = Some(bare);
 	}
 
 	/// Finish this finite run before broadcasting any effect that followed
@@ -1115,7 +1146,7 @@ impl Daemon {
 					bytes: super::Bytes::from(bytes),
 				});
 			},
-			Out::Widgets => self.tell_windows(&self.widgets_reply()),
+			Out::Widgets => self.tell_widgets(),
 			Out::Answer { conn: Some(conn), ticket, result } => {
 				let (ok, value) = match result {
 					Ok(value) => (true, value),

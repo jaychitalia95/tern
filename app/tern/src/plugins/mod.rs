@@ -776,11 +776,11 @@ fn styles(words: &[impl AsRef<str>]) -> Vec<crate::widgets::Style> {
 
 /// Every widget the plugins offer the widget bar: the window halves', then
 /// each host's host halves' (this machine first) that no window half or
-/// earlier host offers under the same name.
+/// earlier host offers under the same name. Host feeds are not widgets.
 pub fn widgets(app: &crate::view::Tern) -> Vec<WidgetDecl> {
 	let mut decls = app.plugins.widgets();
 	for host in app.session.hosts() {
-		for w in &host.plugins.widgets {
+		for w in host.plugins.widgets.iter().filter(|w| w.feed.is_none()) {
 			if decls.iter().any(|d| d.plugin == w.plugin && d.id == w.id) {
 				continue;
 			}
@@ -848,7 +848,7 @@ fn widget_host<'a>(
 			.plugins
 			.widgets
 			.iter()
-			.any(|w| w.plugin == plugin && w.id == widget)
+			.any(|w| w.plugin == plugin && w.id == widget && w.feed.is_none())
 	};
 	hosts
 		.iter()

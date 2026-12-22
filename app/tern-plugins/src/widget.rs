@@ -352,7 +352,15 @@ pub struct HostWidget {
 	/// What its `render` returned last (`None`: nil, or it failed).
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub view:        Option<WidgetView>,
+	/// A host feed's JSON text (`tern.chrome.feed`) in place of a widget:
+	/// window mounts naming it take it as their model, and the bar never
+	/// offers it.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub feed:        Option<String>,
 }
+
+/// Most bytes of a host feed's JSON text (`tern.chrome.feed`).
+pub const FEED_MAX: usize = 1 << 20;
 
 #[cfg(native)]
 pub use lua::{Spec, check_id, spec, view};
@@ -820,6 +828,7 @@ mod tests {
 				icon:        Some("gauge".into()),
 				styles:      vec!["bar".into(), "text".into()],
 				view:        None,
+				feed:        None,
 			},
 		];
 		let json = serde_json::to_string(&widgets).unwrap();
@@ -828,6 +837,44 @@ mod tests {
 			r#"[{"plugin":"kata","id":"held","name":"Held runs","styles":["text"],"view":{"text":"2 held"}},{"plugin":"kata","id":"load","name":"Load","description":"Worker load","icon":"gauge","styles":["bar","text"]}]"#
 		);
 		assert_eq!(serde_json::from_str::<Vec<HostWidget>>(&json).unwrap(), widgets);
+	}
+
+	/// A feed crosses as one more entry with its text, and a window that
+	/// predates feeds still decodes the list (it ignores the field).
+	#[test]
+	fn a_feed_crosses_the_wire_and_an_older_window_still_decodes_it() {
+		let widgets = vec![HostWidget {
+			plugin: "conclave".into(),
+			id: "left".into(),
+			name: "left".into(),
+			styles: vec!["text".into()],
+			feed: Some(r#"{"seq":7,"items":[]}"#.into()),
+			..HostWidget::default()
+		}];
+		let json = serde_json::to_string(&widgets).unwrap();
+		assert_eq!(
+			json,
+			r#"[{"plugin":"conclave","id":"left","name":"left","styles":["text"],"feed":"{\"seq\":7,\"items\":[]}"}]"#
+		);
+		assert_eq!(serde_json::from_str::<Vec<HostWidget>>(&json).unwrap(), widgets);
+		/// `HostWidget` as v1.0.1 declares it, before feeds.
+		#[derive(Debug, Deserialize)]
+		struct Stock {
+			plugin:      String,
+			id:          String,
+			name:        String,
+			#[serde(default)]
+			description: String,
+			#[serde(default)]
+			icon:        Option<String>,
+			styles:      Vec<String>,
+			#[serde(default)]
+			view:        Option<WidgetView>,
+		}
+		let stock = serde_json::from_str::<Vec<Stock>>(&json).unwrap();
+		let Stock { plugin, id, name, description, icon, styles, view } = &stock[0];
+		assert_eq!([plugin, id, name, description], ["conclave", "left", "left", ""]);
+		assert_eq!((icon, styles.as_slice(), view), (&None, ["text".to_owned()].as_slice(), &None));
 	}
 
 	/// The view Lua chunk `src` returns.

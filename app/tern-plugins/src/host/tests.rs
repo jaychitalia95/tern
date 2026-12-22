@@ -1367,6 +1367,7 @@ end)
 			value: Some(0.5),
 			..crate::widget::WidgetView::default()
 		}),
+		feed:        None,
 	});
 	assert_eq!(widgets[1].id, "loop");
 	assert_eq!(widgets[1].view, None, "a render may not refresh");
@@ -1382,6 +1383,50 @@ end)
 	let outs = collect(&rt, Duration::from_secs(10), |o| o.contains(&Out::Widgets));
 	assert!(outs.contains(&Out::Widgets), "{outs:?}");
 	assert_eq!(rt.widgets(), [], "the new version offers none");
+}
+
+/// A host half's feeds cross with its widgets: setting one adds an entry
+/// with its JSON text and tells the owner, setting it again replaces the
+/// text (here from a `message`, as a window half's `cx.hosts:send`), and
+/// nil takes it away; text that isn't JSON or is over the limit raises.
+#[test]
+fn host_feeds_cross_with_the_widgets() {
+	const FEED: &str = r#"local tern = require("tern")
+assert(not pcall(tern.chrome.feed, "Bad", "{}"))
+assert(not pcall(tern.chrome.feed, "left", "{"))
+assert(not pcall(tern.chrome.feed, "left", string.rep(" ", 1048576) .. "{}"))
+tern.chrome.feed("left", '{"seq":0}')
+tern.on("message", function(ev)
+	tern.chrome.feed("left", ev.data.text)
+	return true
+end)
+"#;
+	let tmp = tempfile::tempdir().unwrap();
+	let plugins = tmp.path().join("plugins");
+	plugin(&plugins, "cols", "", FEED);
+	let rt = runtime(&plugins, &tmp.path().join("data"));
+	ready(&rt, "cols");
+	let feed = |rt: &Runtime| {
+		rt.widgets()
+			.into_iter()
+			.find(|w| w.plugin == "cols" && w.id == "left")
+			.and_then(|w| w.feed)
+	};
+	let outs = collect(&rt, Duration::from_secs(10), |_| feed(&rt).is_some());
+	assert!(outs.contains(&Out::Widgets), "the owner heard: {outs:?}");
+	let widgets = rt.widgets();
+	assert_eq!(widgets.len(), 1, "{widgets:?}");
+	assert_eq!(
+		(widgets[0].name.as_str(), widgets[0].view.as_ref(), widgets[0].feed.as_deref()),
+		("left", None, Some(r#"{"seq":0}"#))
+	);
+	rt.message("cols", 1, String::from(r#"{"text":"{\"seq\":1}"}"#), None);
+	let outs =
+		collect(&rt, Duration::from_secs(10), |_| feed(&rt).as_deref() == Some(r#"{"seq":1}"#));
+	assert!(outs.contains(&Out::Widgets), "the owner heard the new text: {outs:?}");
+	rt.message("cols", 2, String::from("{}"), None);
+	collect(&rt, Duration::from_secs(10), |_| rt.widgets().is_empty());
+	assert_eq!(rt.widgets(), [], "nil takes the feed away");
 }
 
 #[test]

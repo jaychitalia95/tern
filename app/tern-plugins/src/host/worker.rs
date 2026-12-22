@@ -14,7 +14,7 @@
 
 use std::{
 	cell::{Cell, RefCell},
-	collections::HashMap,
+	collections::{BTreeMap, HashMap},
 	path::PathBuf,
 	rc::Rc,
 	sync::Arc,
@@ -202,6 +202,9 @@ struct HostState {
 	widgets_due:     Cell<bool>,
 	/// A widget's `render` runs now (`tern.chrome.refresh` refuses).
 	rendering:       Cell<bool>,
+	/// `tern.chrome.feed` feeds' JSON text, by id; they cross with the
+	/// widgets.
+	feeds:           RefCell<BTreeMap<String, String>>,
 }
 
 impl HostState {
@@ -348,6 +351,43 @@ fn install(lua: &Lua, tern: &Table, host: &Rc<HostState>) -> mlua::Result<()> {
 				return Err(mlua::Error::runtime(tr!("host_api.refresh_from_formatter")));
 			}
 			h.widgets_due.set(true);
+			Ok(())
+		})?,
+	)?;
+	let h = Rc::clone(host);
+	chrome.set(
+		"feed",
+		lua.create_function(move |_, (id, json): (String, Option<String>)| {
+			if !crate::catalog::valid_id(&id) {
+				return Err(mlua::Error::runtime(format!("tern.chrome.feed: bad id `{id}`")));
+			}
+			if h.rendering.get() {
+				return Err(mlua::Error::runtime("tern.chrome.feed: not from a formatter"));
+			}
+			let mut feeds = h.feeds.borrow_mut();
+			let changed = match json {
+				None => feeds.remove(&id).is_some(),
+				Some(json) => {
+					if json.len() > widget::FEED_MAX {
+						return Err(mlua::Error::runtime(format!(
+							"tern.chrome.feed: `{id}` is {} bytes, over {}",
+							json.len(),
+							widget::FEED_MAX
+						)));
+					}
+					serde_json::from_str::<serde::de::IgnoredAny>(&json).map_err(|error| {
+						mlua::Error::runtime(format!("tern.chrome.feed: `{id}` is not JSON: {error}"))
+					})?;
+					let same = feeds.get(&id) == Some(&json);
+					if !same {
+						feeds.insert(id, json);
+					}
+					!same
+				},
+			};
+			if changed {
+				h.widgets_due.set(true);
+			}
 			Ok(())
 		})?,
 	)?;
@@ -946,6 +986,7 @@ impl Worker {
 			widgets: RefCell::default(),
 			widgets_due: Cell::new(false),
 			rendering: Cell::new(false),
+			feeds: RefCell::default(),
 		});
 		let serial = shared.generation();
 		let worker = Self {
@@ -2296,7 +2337,7 @@ impl Worker {
 		self.host.widgets_due.set(false);
 		self.told = true;
 		let specs = self.host.widgets.borrow().clone();
-		let widgets = specs
+		let mut widgets: Vec<HostWidget> = specs
 			.into_iter()
 			.map(|spec| {
 				let view = self.render_widget(&spec);
@@ -2308,9 +2349,26 @@ impl Worker {
 					icon: spec.icon,
 					styles: spec.styles.into_iter().map(str::to_owned).collect(),
 					view,
+					feed: None,
 				}
 			})
 			.collect();
+		widgets.extend(
+			self
+				.host
+				.feeds
+				.borrow()
+				.iter()
+				.map(|(id, json)| HostWidget {
+					plugin: self.plugin.clone(),
+					id: id.clone(),
+					name: id.clone(),
+					// Never empty, for a window that predates feeds.
+					styles: vec![String::from("text")],
+					feed: Some(json.clone()),
+					..HostWidget::default()
+				}),
+		);
 		self.shared.set_widgets(&self.plugin, self.serial, widgets);
 	}
 
