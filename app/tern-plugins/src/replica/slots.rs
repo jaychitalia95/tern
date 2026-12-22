@@ -22,6 +22,12 @@ pub enum Slot {
 	/// Window sidebar.
 	#[serde(rename = "sidebar.panel")]
 	Sidebar,
+	/// Window right column, beside the panel.
+	#[serde(rename = "sidebar.right")]
+	SidebarRight,
+	/// Window left column, the full height of the window's left edge.
+	#[serde(rename = "sidebar.left")]
+	SidebarLeft,
 	/// Window widget bar row.
 	#[serde(rename = "statusbar.widget")]
 	Widget,
@@ -45,10 +51,12 @@ pub enum Slot {
 
 impl Slot {
 	/// Every slot, in declaration order.
-	pub const ALL: [Self; 9] = [
+	pub const ALL: [Self; 11] = [
 		Self::Body,
 		Self::Header,
 		Self::Sidebar,
+		Self::SidebarRight,
+		Self::SidebarLeft,
 		Self::Widget,
 		Self::Popover,
 		Self::Modal,
@@ -63,6 +71,8 @@ impl Slot {
 			Self::Body => "pane.body",
 			Self::Header => "pane.header.actions",
 			Self::Sidebar => "sidebar.panel",
+			Self::SidebarRight => "sidebar.right",
+			Self::SidebarLeft => "sidebar.left",
 			Self::Widget => "statusbar.widget",
 			Self::Popover => "statusbar.popover",
 			Self::Modal => "overlay.modal",
