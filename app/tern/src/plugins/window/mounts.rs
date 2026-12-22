@@ -443,7 +443,10 @@ mod tests {
 	use tern_plugins::catalog::UiBundle;
 
 	use super::super::*;
-	use crate::{session::Session, settings::Settings};
+	use crate::{
+		session::Session,
+		settings::{Layout, Settings, TabOrientation},
+	};
 
 	const UI: &str = r#"return {
 		mount = function(ui, model)
@@ -579,6 +582,128 @@ mod tests {
 		app.render();
 		assert_eq!(panel(&app), Some(node), "a tab switch keeps the node");
 		assert!(app.ui.attr(node, "hidden").is_none(), "and never hides it");
+	}
+
+	#[test]
+	fn a_right_column_mount_lands_in_the_right_column_only() {
+		let (app, _dir) = window(
+			r#"local tern = require("tern")
+			tern.ui.mount("panel", { slot = "sidebar.right", model = { label = "Right" } })"#,
+		);
+		let node = panel(&app).expect("mounted");
+		let ancestors = || app.ui.inclusive_ancestors(node);
+		assert!(ancestors().any(|n| n == app.regions.right), "in the right column");
+		assert!(!ancestors().any(|n| n == app.regions.sidebar), "not in the tab column");
+		assert_eq!(label(&app), "Right");
+	}
+
+	#[test]
+	fn a_left_column_mount_lands_in_the_left_column_only() {
+		let (app, _dir) = window(
+			r#"local tern = require("tern")
+			tern.ui.mount("panel", { slot = "sidebar.left", model = { label = "Left" } })"#,
+		);
+		let node = panel(&app).expect("mounted");
+		let ancestors = || app.ui.inclusive_ancestors(node);
+		assert!(ancestors().any(|n| n == app.regions.left), "in the left column");
+		assert!(!ancestors().any(|n| n == app.regions.sidebar), "not in the tab column");
+		assert_eq!(label(&app), "Left");
+	}
+
+	/// Both columns, mounted, stand beside the panel in every layout, the left
+	/// one only where no tabs run down that edge, at the widths the plugin's
+	/// own sheet sets; the phone shell shows neither and its panel keeps the
+	/// whole width.
+	#[test]
+	fn the_columns_stand_beside_the_panel_and_leave_side_tabs_and_the_phone_alone() {
+		let (mut app, _dir) = window(
+			r#"local tern = require("tern")
+			tern.ui.mount("a", { slot = "sidebar.left", model = { label = "Left" } })
+			tern.ui.mount("b", { slot = "sidebar.right", model = { label = "Right" } })
+			tern.css("widths", [[
+				html:root.tabs-h:has(#sidebar-left > *) { --tn-left-w: 316px; }
+				html:root:has(#sidebar-right > *) { --tn-right-w: 240px; }
+			]])"#,
+		);
+		let mut now = 0.0;
+		let mut boxes = |app: &mut Tern| {
+			app.render();
+			now += 1000.0;
+			app.ui.update(now);
+			let [left, panel, right] = [app.regions.left, app.regions.panel, app.regions.right]
+				.map(|node| app.ui.rect(node).raw());
+			(left, panel, right)
+		};
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		for layout in Layout::ALL {
+			for tabs in [TabOrientation::Horizontal, TabOrientation::Vertical] {
+				app.session.settings.layout = layout;
+				app.session.settings.tabs = tabs;
+				let (left, panel, right) = boxes(&mut app);
+				let shown = layout != Layout::Rail && tabs == TabOrientation::Horizontal;
+				let at = format!("{layout:?} {tabs:?}: {left:?} {panel:?} {right:?}");
+				assert_eq!(left.w, if shown { 316.0 } else { 0.0 }, "{at}");
+				assert!(panel.x >= left.x + left.w, "{at}");
+				assert!(panel.x + panel.w <= right.x, "{at}");
+				assert_eq!((right.x, right.w), (1040.0, 240.0), "{at}");
+			}
+		}
+		app.ui.set_viewport(390.0, 844.0, 1.0);
+		crate::view::phone::Script::Phone(None)
+			.run(&mut app)
+			.expect("the phone shell");
+		let (left, panel, right) = boxes(&mut app);
+		assert_eq!((left.w, panel.w, right.w), (0.0, 390.0, 0.0));
+	}
+
+	/// The right column starts where a strip along the top ends, level with
+	/// Float's and Studio's stage and with the foot of Tiles' bar, at any font
+	/// size and with the side tabs hidden or the window's controls drawn.
+	#[test]
+	fn the_right_column_starts_level_with_the_stage() {
+		use stencil_kit::chrome::controls::Controls;
+		let (mut app, _dir) = window(
+			r#"local tern = require("tern")
+			tern.ui.mount("b", { slot = "sidebar.right", model = { label = "Right" } })"#,
+		);
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		let [stage, bar] =
+			[".tn-stage", "#tabbar"].map(|s| app.ui.query_all(s).expect("a selector")[0]);
+		let mut now = 0.0;
+		for controls in [None, Some(Controls::Lights), Some(Controls::Buttons)] {
+			if let Some(controls) = controls {
+				crate::view::csd::force(&mut app, controls);
+			}
+			for layout in [Layout::Float, Layout::Tiles, Layout::Studio] {
+				for (tabs, autohide) in [
+					(TabOrientation::Horizontal, false),
+					(TabOrientation::Vertical, false),
+					(TabOrientation::Vertical, true),
+				] {
+					for font_size in [13, 18] {
+						app.session.settings.layout = layout;
+						app.session.settings.tabs = tabs;
+						app.session.settings.tabs_autohide = autohide;
+						app.session.settings.font_size = font_size;
+						app.render();
+						now += 1000.0;
+						app.ui.update(now);
+						let under = if layout == Layout::Tiles {
+							let bar = app.ui.rect(bar).raw();
+							bar.y + bar.h
+						} else {
+							app.ui.rect(stage).raw().y
+						};
+						let top = app.ui.rect(app.regions.right).raw().y;
+						assert!(
+							(top - under).abs() < 0.5,
+							"{controls:?} {layout:?} {tabs:?} hidden={autohide} {font_size}px: {top} \
+							 under {under}"
+						);
+					}
+				}
+			}
+		}
 	}
 
 	#[test]
